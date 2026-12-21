@@ -513,7 +513,7 @@ class Store:
         made: dict[tuple, int] = {}
         for mm in m.meshes:
             for d in mm.draws:
-                if d.overlay is None or d.texture is None or not (d.texture < len(texs) and d.overlay < len(texs)):
+                if d.polished or d.overlay is None or d.texture is None or not (d.texture < len(texs) and d.overlay < len(texs)):
                     continue
                 # C3 DisplayObject.c reads mode nibbles low to high. 0xCA
                 # takes alpha from an intensity map and colour from UV1.
@@ -927,6 +927,7 @@ class Store:
                                   [c3.Draw(None if d.texture is None else d.texture + base, d.tris, d.matrix, overlay=d.overlay) for d in mm.draws],
                                   mm.tpl_names, attach=mm.attach) for mm in m.meshes])
         used = {d.texture for mm in m.meshes for d in mm.draws if d.texture is not None}
+        used.update(tex for mm in m.meshes for d in mm.draws if d.polished for tex in d.polished[:2])
         pngs, modes = self._decode(texs, tex_data, used)
         if not base:
             self._masked_layers(m, texs, tex_data, pngs, modes)

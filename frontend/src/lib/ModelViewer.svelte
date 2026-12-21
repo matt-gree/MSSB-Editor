@@ -9,7 +9,7 @@
   import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
   import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
   import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js'
-  import { restoreMaskedLayers } from './maskedLayers.js'
+  import { restoreMaskedLayers, applyPolishedLayer } from './maskedLayers.js'
   import { urls, type BankInfo, type ModelInfo } from './api'
 
   let { entry, models, banks = [], parts = [], variants = [], bank = $bindable(''), height = '65vh', pose = undefined, whole = false, overlay = undefined, props = [], animateProps = true }: { entry: number; models: (Pick<ModelInfo, 'section' | 'meshes' | 'triangles'> & { title?: string })[]; banks?: BankInfo[]; parts?: string[]; variants?: { slot: number; name: string; entry: number }[]; bank?: string; height?: string; pose?: number; whole?: boolean; overlay?: string; props?: SceneProp[]; animateProps?: boolean } = $props()
@@ -243,6 +243,7 @@
         m.frustumCulled = false
         for (const mat of [mats.lit, mats.unlit]) {
           mat.userData = std.userData
+          applyPolishedLayer(std, mat)
           mat.side = isSky(m) ? THREE.BackSide : THREE.DoubleSide
           mat.wireframe = wire
           // markings, scuffs, shadows and lettering the game painted into the surface

@@ -22,7 +22,28 @@ def test_copy_number_picks_the_model():
     data = rec(55.0, 1) + rec(-55.0, 2) + struct.pack(">3f4B", 0, 0, 0, 0xD, 0, 0, 0) + b"\0" * 0x40
     got = placement.instances(data, 2)
     assert got[2][0]["pos"][0] == 55.0 and got[4][0]["pos"][0] == -55.0 and got[2][0]["rot"] == -180.0
+    assert got[2][0]["scale"] == got[4][0]["scale"] == [0.75] * 3
+
+
+def test_jungle_cannons_aim_across_the_field():
+    data = struct.pack(">4f4B", 32.536, 4, 100.625, -45, 1, 1, 0, 0)
+    data += struct.pack(">4f4B", -32.536, 4, 100.625, 45, 1, 1, 0, 0)
+    data += struct.pack(">4f4Bf", -22.621, 0, 66.963, 30, 2, 1, 0, 0, 0)
+    got = placement.instances(data, 5)
+    assert [obj["pos"][1] for obj in got[8]] == [4, 4]
+    assert [obj["rot"] for obj in got[8]] == [-45, 45]
+    assert got[10][0]["rot"] == -30
 
 
 def test_missing_table_is_no_instances():
     assert placement.instances(b"\0" * 256, 1) == {} and placement.instances(b"", 5) == {}
+
+
+def test_palace_vanes_and_stars_are_above_the_sand():
+    data = b"".join(struct.pack(">3f4B9f", x, 7, 37.5, 3, 1, 1, 0, yaw, 1, 1, 1, 0, 0, 0, 0, 0)
+                    for x, yaw in [(28.5, 30), (-28.5, 330)])
+    data += b"".join(struct.pack(">3f4B", x, 0.15, 60, 8, 1, i, 0)
+                     for i, x in enumerate([0, 20, -20], 1))
+    got = placement.instances(data, 2)
+    assert [(v["pos"][1], v["rot"]) for v in got[11]] == [(7, -30), (7, -330)]
+    assert all(abs(got[sec][0]["pos"][1] - 0.15) < 1e-6 for sec in (20, 22, 24))

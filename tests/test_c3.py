@@ -127,3 +127,35 @@ def test_independent_texture_coordinates():
     mat = doc["materials"][prim["material"]]
     assert mat["extras"]["maskedLayer"] == {"mask": 1, "color": 2}
     assert mat["pbrMetallicRoughness"]["baseColorTexture"]["index"] == 0
+
+
+def test_feathered_relief_between_decals_retains_draw_order():
+    m = _flat_mesh([0.0] * 4)
+    m.positions[8] = (0, 0.23, 0)
+    assert c3.decal_levels(m) == [0, 1, 0, 2]  # solid geometry writes its own depth
+    m.colors = [(1, 1, 1, 0.8)]
+    m.draws[2].tris = [tuple((*v[:3], 0) for v in tri) for tri in m.draws[2].tris]
+    assert c3.decal_levels(m) == [0, 1, 2, 3]
+    m.positions[12:16] = [(x + 1, y, z) for x, y, z in m.positions[12:16]]
+    assert c3.decal_levels(m) == [0, 1, 0, 2]  # unrelated decal
+    m.positions[12:16] = m.positions[:4]
+    m.positions[8] = (0, 5, 0)
+    assert c3.decal_levels(m) == [0, 1, 0, 2]
+
+
+def test_polished_layer_keeps_separate_uv_and_reflection_strength():
+    import json
+    import struct
+
+    tri = tuple((i, 0, i, 0, 2-i) for i in range(3))
+    draws = [c3.Draw(4, [tri], tev=0x71, polished=(1, 35, weight)) for weight in (35, 50)]
+    mesh = c3.Mesh("gold", [(0, 0, 0), (1, 0, 0), (0, 0, 1)], [(0, 1, 0)],
+                   [(0, 0), (1, 0), (0, 1)], draws, uvs1=[(0, 0), (0, 0.5), (0.5, 0)])
+    glb = c3.to_glb(c3.Model([mesh]), {4: b"gold", 1: b"shade", 35: b"reflection"})
+    doc = json.loads(glb[20:20 + struct.unpack_from("<I", glb, 12)[0]])
+    assert len(doc["images"]) == 3
+    for prim, strength in zip(doc["meshes"][0]["primitives"], (35, 50), strict=True):
+        assert "TEXCOORD_1" in prim["attributes"]
+        mat = doc["materials"][prim["material"]]
+        assert mat["extras"]["polishedLayer"] == {"overlay": 1, "lookup": 2, "strength": strength}
+        assert mat.get("alphaMode", "OPAQUE") == "OPAQUE"

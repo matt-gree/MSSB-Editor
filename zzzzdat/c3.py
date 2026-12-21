@@ -41,6 +41,7 @@ class Draw:
     matrix: tuple | None = None
     overlay: int | None = None   # a second texture stage (setting byte 1 = 0x20): a reflection map or a decal laid over the base
     tev: int = 0  # packed texture environment modes, low nibble first
+    polished: tuple[int, int, int] | None = None  # UV1 overlay, normal lookup and reflection strength
     masked: tuple[int, int] | None = None  # original mask and tiled colour, before the single-map fallback
 
 
@@ -239,12 +240,15 @@ def parse_geopalette(data: bytes, base: int) -> Model | None:
             mtx = None
             tev = 0
             channel1 = None
+            channels = {}
+            flags = strength = 0
             for s in range(nstates):
-                sid, setting, plist, blen = struct.unpack_from(">BxxxIII", data, dol + pstates + s * 16)
+                sid, pad8, pad16, setting, plist, blen = struct.unpack_from(">BBHIII", data, dol + pstates + s * 16)
                 if sid == 1:
                     # Texture bindings persist across primitive lists. A draw
                     # can select a new TEV mode without rebinding channel 1.
                     channel = (setting >> 13) & 7
+                    channels[channel] = (setting & 0x1fff, pad16)
                     if channel == 0:
                         tex = setting & 0x1fff
                     elif channel == 1:
@@ -252,14 +256,22 @@ def parse_geopalette(data: bytes, base: int) -> Model | None:
                 elif sid == 2:
                     layout = _vertex_layout(setting)
                 elif sid == 3:
-                    tev = setting
+                    tev, strength, flags = setting, pad8, pad16
                 elif sid == 4:
                     mtx = (setting >> 16, setting & 0xFFFF)
                 if plist and layout:
                     tris = _primitives(data, dol + plist, blen, layout)
                     if tris:
                         second = channel1 if (tev & 0xff) == 0xca else overlay
-                        draws.append(Draw(tex, tris, mtx, overlay=second, tev=tev))
+                        # Custom_SetState 1,7 followed by fn_800B9AB0. Only
+                        # handle the ordinary interpolating bindings here.
+                        polished = None
+                        if (tev == 0x71 and flags & 0x80 and strength and normals and ntex >= 3
+                                and 1 in channels and 2 in channels and not (channels[1][1] or channels[2][1])
+                                and all(len(v) > 4 and v[4] is not None and v[4] < len(uvs1)
+                                        for tri in tris for v in tri)):
+                            polished = (channels[1][0], channels[2][0], strength)
+                        draws.append(Draw(tex, tris, mtx, overlay=second, tev=tev, polished=polished))
                         overlay = None
         meshes.append(Mesh(name, positions, normals, uvs, draws, tpl_names, colors=colors, uvs1=uvs1))
     return Model(meshes)
@@ -302,6 +314,36 @@ def _plane_of(m: "Mesh", d: "Draw", eps: float):
     return normal, off
 
 
+def _raised_inlay(m: Mesh, i: int, plane, eps: float) -> bool:
+    """A shallow, alpha-edged relief framed by the next horizontal marking.
+
+    In Wario Palace the sand, pitching mound and sun rays are successive
+    draws. The raised middle of the mound fails the ordinary plane test,
+    but its rim shares the floor and must draw after the translucent sand.
+    """
+    corners = [v for tri in m.draws[i].tris for v in tri]
+    if not any(len(v) > 3 and v[3] is not None and v[3] < len(m.colors)
+               and m.colors[v[3]][3] < 0.99 for v in corners):
+        return False
+
+    def points(draw):
+        return [m.positions[v[0]] for tri in draw.tris for v in tri
+                if v[0] is not None and v[0] < len(m.positions)]
+
+    relief = points(m.draws[i])
+    if not relief:
+        return False
+    x, y, z = zip(*relief)
+    width = min(max(x) - min(x), max(z) - min(z))
+    if abs(min(y) - plane[1]) > eps or max(y) - plane[1] > width * 0.05:
+        return False
+    # Exclude unrelated scenery and slopes between two field decals.
+    u, _, v = zip(*points(m.draws[i + 1]))
+    return all(min(b) <= min(a) and max(b) >= max(a)
+               and abs(min(a) + max(a) - min(b) - max(b)) <= 2 * eps
+               for a, b in [(x, u), (z, v)])
+
+
 def decal_levels(m: "Mesh") -> list[int]:
     """How many earlier draws of this mesh already lie in each draw's own plane:
     0 for a surface, 1 upwards for the layers painted onto it."""
@@ -311,8 +353,13 @@ def decal_levels(m: "Mesh") -> list[int]:
     eps = max(extent, 1.0) * 1e-4
     planes: list = []
     out = []
-    for d in m.draws:
-        pl = _plane_of(m, d, eps) if d.tris else None
+    draws = [_plane_of(m, d, eps) if d.tris else None for d in m.draws]
+    for i, pl in enumerate(draws):
+        if pl is None and i and out[-1] and i + 1 < len(draws):
+            following = draws[i + 1]
+            if (following and following[0][1] > 0.99999 and planes[-1][0][1] > 0.99999
+                    and abs(planes[-1][1] - following[1]) <= eps and _raised_inlay(m, i, following, eps)):
+                pl = following
         level = 0
         if pl is not None:
             n, off = pl
@@ -423,11 +470,12 @@ def to_glb(model: Model, textures: dict[int, bytes] | None = None, bones: list |
             tex_index[tex] = len(gtextures) - 1
         return tex_index[tex]
 
-    def material(tex: int | None, decal: int = 0, see_through: bool = False, glow: bool = False, masked: tuple | None = None) -> int:
+    def material(tex: int | None, decal: int = 0, see_through: bool = False, glow: bool = False,
+                 masked: tuple | None = None, polished: tuple | None = None) -> int:
         """`see_through` when the draw's own vertex colours carry alpha below 1:
         the game fades those polygons (the mown stripes on a field are painted at
         a third of full strength), which an OPAQUE material would throw away."""
-        key = (tex, decal, see_through, glow, masked)
+        key = (tex, decal, see_through, glow, masked, polished)
         if key in mat_for:
             return mat_for[key]
         kind = tex_modes.get(tex, "opaque")
@@ -462,6 +510,10 @@ def to_glb(model: Model, textures: dict[int, bytes] | None = None, bones: list |
             # Standard glTF still has the single-map fallback. Viewers that
             # know C3 can sample both originals, each with its own coordinates.
             extras["maskedLayer"] = {"mask": gltf_texture(masked[0]), "color": gltf_texture(masked[1])}
+        if polished:
+            overlay, lookup, strength = polished
+            extras["polishedLayer"] = {"overlay": gltf_texture(overlay), "lookup": gltf_texture(lookup),
+                                       "strength": strength}
         if extras:
             mat["extras"] = extras
         materials.append(mat)
@@ -512,6 +564,8 @@ def to_glb(model: Model, textures: dict[int, bytes] | None = None, bones: list |
             vmap: dict[tuple, int] = {}
             pos, nrm, uv, uv1, col, idx = [], [], [], [], [], []
             masked = d.masked if d.masked and all(t in textures for t in d.masked) and m.uvs1 else None
+            polished = (d.polished if d.polished and d.texture in textures and m.uvs1
+                        and all(t in textures for t in d.polished[:2]) else None)
             joints, weights = [], []
             has_n = any(v[1] is not None for tri in d.tris for v in tri) and m.normals
             has_t = any(v[2] is not None for tri in d.tris for v in tri) and m.uvs
@@ -536,7 +590,7 @@ def to_glb(model: Model, textures: dict[int, bytes] | None = None, bones: list |
                         if has_t:
                             t = m.uvs[key[2]] if key[2] is not None and key[2] < len(m.uvs) else (0.0, 0.0)
                             uv.append(t)
-                        if masked:
+                        if masked or polished:
                             uv1.append(m.uvs1[key[4]])
                         if has_c:
                             c = m.colors[key[3]] if key[3] is not None and key[3] < len(m.colors) else (1.0, 1.0, 1.0, 1.0)
@@ -552,7 +606,7 @@ def to_glb(model: Model, textures: dict[int, bytes] | None = None, bones: list |
                 attrs["NORMAL"] = add_accessor(add_view(b"".join(struct.pack("<fff", *_unit(n)) for n in nrm), 34962), len(nrm), 5126, "VEC3")
             if has_t:
                 attrs["TEXCOORD_0"] = add_accessor(add_view(b"".join(struct.pack("<ff", *t) for t in uv), 34962), len(uv), 5126, "VEC2")
-            if masked:
+            if masked or polished:
                 coords = b"".join(struct.pack("<ff", *t) for t in uv1)
                 attrs["TEXCOORD_1"] = add_accessor(add_view(coords, 34962), len(uv1), 5126, "VEC2")
             if has_c:
@@ -563,7 +617,7 @@ def to_glb(model: Model, textures: dict[int, bytes] | None = None, bones: list |
             iblob = b"".join(struct.pack("<I", i) for i in idx)
             faded = has_c and any(c[3] < 0.99 for c in col)
             prims.append({"attributes": attrs, "indices": add_accessor(add_view(iblob, 34963), len(idx), 5125, "SCALAR"),
-                          "material": material(d.texture, levels[di], faded, glows[di], masked), "mode": 4})
+                          "material": material(d.texture, levels[di], faded, glows[di], masked, polished), "mode": 4})
         if prims:
             meshes.append({"name": m.name, "primitives": prims})
             nodes.append({"mesh": len(meshes) - 1, "name": m.name})

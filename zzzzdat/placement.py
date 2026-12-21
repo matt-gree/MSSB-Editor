@@ -13,6 +13,7 @@ ends the table.
     Bowser Castle  `thwompStaticValues` (+0x17514): six Thwomps, 18 up;
                    +0x17704: two upright and six flat star panels
     Wario Palace   `chompPlacementConfig` (+0x182C8): the two Chain Chomps;
+                   +0x18364: two hovering vanes;
                    +0x185D0: eight bench plants;
                    `sandStarPlacementConfig` (+0x18730): three sand stars
     Yoshi Park     `parkPlantData` (+0x18ED0): six Piranha Plants
@@ -45,6 +46,10 @@ class Table:
     sections: dict                      # record type -> section, or (type, copy) -> section
     rot: int | None = None              # offset of the Y rotation (degrees)
     scale: int | None = None            # offset of the 3-float scale
+    # Some actors negate the table values before setting their control.
+    invert_y: bool = False
+    invert_yaw: bool = False
+    uniform_scale: float = 1.0
 
 
 # per stadium (stadiums.NAMES order)
@@ -52,12 +57,15 @@ TABLES: dict[int, list[Table]] = {
     0: [Table((24.4, 0.0, 117.2), 0x20, 0x1C, {2: 7}, rot=0x18, scale=0x0C)],
     1: [Table((-51.592, -18.0, 68.051), 0x14, 0x10, {2: 6}, rot=0x0C),
         Table((-12.891, -5.93, 87.961), 0x14, 0x10, {4: 10, 5: 12}, rot=0x0C)],
-    2: [Table((55.0, 0.0, 40.0), 0x34, 0x0C, {(0, 1): 2, (0, 2): 4}, rot=0x14),
+    2: [Table((55.0, 0.0, 40.0), 0x34, 0x0C, {(0, 1): 2, (0, 2): 4}, rot=0x14, uniform_scale=0.75),
+        Table((28.5, 7.0, 37.5), 0x34, 0x0C, {3: 11}, rot=0x10, scale=0x14, invert_y=True),
         Table((37.4, 0.0, 8.0), 0x20, 0x0C, {7: 17}, rot=0x1C, scale=0x10),
-        Table((0.0, 0.15, 60.0), 0x10, 0x0C, {(8, 1): 20, (8, 2): 22, (8, 3): 24})],
+        Table((0.0, 0.15, 60.0), 0x10, 0x0C, {(8, 1): 20, (8, 2): 22, (8, 3): 24}, invert_y=True)],
     3: [Table((-18.0, 0.0, 52.0), 0x1C, 0x10, {0: 2}, rot=0x0C)],
     4: [Table((-12.0, -12.0, 55.0), 0x14, 0x10, {0: 2, 1: 4, 2: 7, 3: 9}, rot=0x0C)],
-    5: [Table((32.536, 4.0, 100.625), 0x14, 0x10, {1: 8}, rot=0x0C),
+    # sta_c5.c fn_3_F5C30 negates both height and yaw before the viewer
+    # coordinate conversion. The swimmers use the ordinary convention.
+    5: [Table((32.536, 4.0, 100.625), 0x14, 0x10, {1: 8}, rot=0x0C, invert_y=True, invert_yaw=True),
         Table((-22.621, 0.0, 66.963), 0x18, 0x10, {2: 10}, rot=0x0C)],
     6: [Table((17.6, 0.11, 36.0), 0x14, 0x10, {0: 2, 2: 6, 4: 10, 5: 12}, rot=0x0C)],
 }
@@ -101,7 +109,11 @@ def instances(rel_data: bytes, stadium: int) -> dict[int, list[dict]]:
                 at += t.stride      # parked at the origin until the game needs it
                 continue
             rot = struct.unpack_from(">f", rel_data, at + t.rot)[0] if t.rot is not None else 0.0
-            scale = struct.unpack_from(">3f", rel_data, at + t.scale) if t.scale is not None else (1.0, 1.0, 1.0)
+            if t.invert_y:
+                y = -y
+            if t.invert_yaw:
+                rot = -rot
+            scale = struct.unpack_from(">3f", rel_data, at + t.scale) if t.scale is not None else (t.uniform_scale,) * 3
             out.setdefault(sec, []).append({"pos": [x, -y, -z], "rot": -rot, "scale": list(scale)})
             at += t.stride
     for day, night in (NIGHT_TWINS.get(stadium) or {}).items():
